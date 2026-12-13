@@ -1,4 +1,6 @@
 #include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
 #include <stdio.h>
 #include "tinyf5.h"
 #include "disk.h"
@@ -219,7 +221,7 @@ int tfs_closeFile(fielDescriptor FD){
     if(resourceTable[FD].inUse == 0){
         return -1;
     }
-    resourceTable[FD].inUse == 0;
+    resourceTable[FD].inUse = 0;
     resourceTable[FD].inodeBlock = -1;
     resourceTable[FD].fp = 0;
 
