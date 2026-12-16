@@ -1,7 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include "disk.h"
-#include <math.h>
+#include "tinyFS_errno.h"
 
 #define MAX_DISKS 16
 
@@ -11,12 +12,16 @@ typedef struct {
     int used;
 } Disk;
 
-Disk diskTable[MAX_DISKS] = {0};
+static Disk diskTable[MAX_DISKS] = {0};
+
+static int validDisk(int disk){
+    return disk >= 0 && disk < MAX_DISKS && diskTable[disk].used && diskTable[disk].file != NULL;
+}
 
 int openDisk(char *filename, int nBytes){
-    //verify nBytes is acceptable
+    // verify arguments are acceptable
     if(filename == NULL || nBytes < 0){
-        return -1;
+        return EDISK_OPEN;
     }
 
     int tableEntrySlot = -1;
@@ -27,100 +32,104 @@ int openDisk(char *filename, int nBytes){
         }
     }
     if(tableEntrySlot == -1){
-        return -1;
+        return EDISK_OPEN;
     }
 
-    FILE * file;
+    FILE *file;
     long diskSize;
 
     if(nBytes == 0){
+        // open an existing disk, content must not be overwritten
         file = fopen(filename, "rb+");
         if (file == NULL){
-            return -1;
+            return EDISK_OPEN;
         }
 
         if(fseek(file, 0, SEEK_END) != 0){
             fclose(file);
-            return -1;
+            return EDISK_IO;
         }
         diskSize = ftell(file);
 
-        if(diskSize < BLOCKSIZE || diskSize % BLOCKSIZE != 0){
+        if(diskSize < BLOCKSIZE){
             fclose(file);
-            return -1;
-        }     
+            return EDISK_SIZE;
+        }
+        // ignore any trailing partial block
+        diskSize = (diskSize / BLOCKSIZE) * BLOCKSIZE;
     }
     else{
-        diskSize = (nBytes / BLOCKSIZE) * BLOCKSIZE;
+        diskSize = ((long)nBytes / BLOCKSIZE) * BLOCKSIZE;
         if (diskSize < BLOCKSIZE){
-            return -1;
+            return EDISK_SIZE;
         }
 
         file = fopen(filename, "wb+");
         if(file == NULL){
-            return -1;
+            return EDISK_OPEN;
         }
 
         if(ftruncate(fileno(file), diskSize) != 0){
             fclose(file);
-            return -1;
+            return EDISK_IO;
         }
-
-        diskTable[tableEntrySlot].file = file;
-        diskTable[tableEntrySlot].size = diskSize;
-        diskTable[tableEntrySlot].used = 1;
-
-        return tableEntrySlot;
     }
 
+    diskTable[tableEntrySlot].file = file;
+    diskTable[tableEntrySlot].size = diskSize;
+    diskTable[tableEntrySlot].used = 1;
+
+    return tableEntrySlot;
 }
 
 int readBlock(int disk, int bNum, void *block){
-    if(disk < 0 || disk >= MAX_DISKS || !diskTable[disk].used || diskTable[disk].file == NULL || block == NULL){
-        return -1;
+    if(!validDisk(disk) || block == NULL){
+        return EDISK_BADDISK;
     }
 
     if (bNum < 0 || (long)bNum >= diskTable[disk].size / BLOCKSIZE){
-        return -2;
+        return EDISK_BADBLOCK;
     }
 
     long offset = (long)bNum * BLOCKSIZE;
 
     if(fseek(diskTable[disk].file, offset, SEEK_SET) != 0){
-        return -1;
+        return EDISK_IO;
     }
 
-    if(fread(diskTable[disk].file, 1, BLOCKSIZE, diskTable[disk].file) != BLOCKSIZE){
-        return -1;
+    if(fread(block, 1, BLOCKSIZE, diskTable[disk].file) != BLOCKSIZE){
+        return EDISK_IO;
     }
     return 0;
 }
 
 int writeBlock(int disk, int bNum, void *block){
-    if(disk < 0 || disk >= MAX_DISKS || !diskTable[disk].used || diskTable[disk].file == NULL || block == NULL){
-        return -1;
+    if(!validDisk(disk) || block == NULL){
+        return EDISK_BADDISK;
     }
 
     if (bNum < 0 || (long)bNum >= diskTable[disk].size / BLOCKSIZE){
-        return -1;
+        return EDISK_BADBLOCK;
     }
 
     long offset = (long)bNum * BLOCKSIZE;
 
     if(fseek(diskTable[disk].file, offset, SEEK_SET) != 0){
-        return -1;
+        return EDISK_IO;
     }
 
     if(fwrite(block, 1, BLOCKSIZE, diskTable[disk].file) != BLOCKSIZE){
-        return -1;
+        return EDISK_IO;
+    }
+    if(fflush(diskTable[disk].file) != 0){
+        return EDISK_IO;
     }
     return 0;
-
 }
 
 int closeDisk(int disk){
-    if(disk < 0 || disk >= MAX_DISKS || !diskTable[disk].used || diskTable[disk].file == NULL){
-        return -1;
+    if(!validDisk(disk)){
+        return EDISK_BADDISK;
     }
     int closeFile = fclose(diskTable[disk].file);
 
@@ -128,10 +137,12 @@ int closeDisk(int disk){
     diskTable[disk].size = 0;
     diskTable[disk].used = 0;
 
-    if(closeFile == 0){
-        return 0;
+    return closeFile == 0 ? 0 : EDISK_IO;
+}
+
+int diskNumBlocks(int disk){
+    if(!validDisk(disk)){
+        return EDISK_BADDISK;
     }
-    else{
-        return -1;
-    }
+    return (int)(diskTable[disk].size / BLOCKSIZE);
 }
